@@ -1,0 +1,157 @@
+
+import sys
+from PySide6.QtWidgets import (
+    QApplication, QWidget, QGridLayout,
+    QPushButton, QLabel, QVBoxLayout
+)
+from PySide6.QtCore import Qt
+
+
+class TicTacToe(QWidget):
+
+    def __init__(self):
+        super().__init__()
+
+        self.setWindowTitle("Tic Tac Toe")
+        self.setFixedSize(400, 480)
+
+        self.current_player = "X"
+        self.board = [""] * 9
+        self.buttons = []
+
+        self.scores = {"X": 0, "O": 0}
+
+        main_layout = QVBoxLayout(self)
+
+        self.title = QLabel("TIC TAC TOE")
+        self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.title.setStyleSheet(
+            "font-size: 26px; font-weight: bold; padding: 10px;"
+        )
+        main_layout.addWidget(self.title)
+
+        self.status = QLabel("Player X's Turn")
+        self.status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.status.setStyleSheet("font-size: 18px;")
+        main_layout.addWidget(self.status)
+
+        self.score_label = QLabel("X: 0    O: 0")
+        self.score_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        main_layout.addWidget(self.score_label)
+
+        grid = QGridLayout()
+        grid.setSpacing(8)
+
+        for i in range(9):
+            button = QPushButton("")
+            button.setFixedSize(105, 105)
+            button.setStyleSheet(
+                "font-size: 38px; font-weight: bold;"
+                "background-color: #eeeeee;"
+                "border: 2px solid #555;"
+                "border-radius: 10px;"
+            )
+
+            button.clicked.connect(
+                lambda checked=False, index=i: self.make_move(index)
+            )
+
+            self.buttons.append(button)
+            grid.addWidget(button, i // 3, i % 3)
+
+        main_layout.addLayout(grid)
+
+        restart = QPushButton("New Round")
+        restart.clicked.connect(self.reset_game)
+        main_layout.addWidget(restart)
+
+        reset_score = QPushButton("Reset Score")
+        reset_score.clicked.connect(self.reset_score)
+        main_layout.addWidget(reset_score)
+
+    def make_move(self, index):
+
+        if self.board[index] != "":
+            return
+
+        self.board[index] = self.current_player
+        self.buttons[index].setText(self.current_player)
+        self.buttons[index].setEnabled(False)
+
+        if self.check_winner():
+            winner = self.current_player
+            self.status.setText(f"Player {winner} Wins!")
+
+            self.scores[winner] += 1
+            self.update_score()
+            self.disable_board()
+            return
+
+        if "" not in self.board:
+            self.status.setText("Game Draw!")
+            return
+
+        self.current_player = (
+            "O" if self.current_player == "X" else "X"
+        )
+
+        self.status.setText(
+            f"Player {self.current_player}'s Turn"
+        )
+
+    def check_winner(self):
+
+        winning_patterns = [
+            (0, 1, 2),
+            (3, 4, 5),
+            (6, 7, 8),
+            (0, 3, 6),
+            (1, 4, 7),
+            (2, 5, 8),
+            (0, 4, 8),
+            (2, 4, 6)
+        ]
+
+        for a, b, c in winning_patterns:
+            if (
+                self.board[a] == self.board[b] == self.board[c]
+                and self.board[a] != ""
+            ):
+                return True
+
+        return False
+
+    def disable_board(self):
+        for button in self.buttons:
+            button.setEnabled(False)
+
+    def reset_game(self):
+
+        self.current_player = "X"
+        self.board = [""] * 9
+
+        for button in self.buttons:
+            button.setText("")
+            button.setEnabled(True)
+
+        self.status.setText("Player X's Turn")
+
+    def update_score(self):
+        self.score_label.setText(
+            f"X: {self.scores['X']}    O: {self.scores['O']}"
+        )
+
+    def reset_score(self):
+        self.scores = {"X": 0, "O": 0}
+        self.update_score()
+        self.reset_game()
+
+
+if __name__ == "__main__":
+
+    app = QApplication(sys.argv)
+
+    window = TicTacToe()
+    window.show()
+
+    sys.exit(app.exec())

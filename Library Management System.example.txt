@@ -1,0 +1,481 @@
+
+import sys
+import sqlite3
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QPushButton, QTableWidget, QTableWidgetItem, QLineEdit,
+    QMessageBox, QInputDialog, QTabWidget, QLabel
+)
+
+DB_NAME = "library.db"
+
+
+# ---------------- DATABASE ----------------
+
+def connect_db():
+    return sqlite3.connect(DB_NAME)
+
+
+def create_database():
+    with connect_db() as con:
+        cur = con.cursor()
+
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS books (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            author TEXT NOT NULL,
+            category TEXT,
+            quantity INTEGER NOT NULL DEFAULT 1
+        )
+        """)
+
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS members (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            phone TEXT
+        )
+        """)
+
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS loans (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            book_id INTEGER NOT NULL,
+            member_id INTEGER NOT NULL,
+            loan_date TEXT DEFAULT CURRENT_DATE,
+            return_date TEXT,
+            status TEXT DEFAULT 'Borrowed',
+            FOREIGN KEY(book_id) REFERENCES books(id),
+            FOREIGN KEY(member_id) REFERENCES members(id)
+        )
+        """)
+
+
+# ---------------- MAIN WINDOW ----------------
+
+class LibraryApp(QMainWindow):
+
+    def __init__(self):
+        super().__init__()
+
+        self.setWindowTitle("Library Management System")
+        self.resize(950, 600)
+
+        tabs = QTabWidget()
+        tabs.addTab(self.books_page(), "Books")
+        tabs.addTab(self.members_page(), "Members")
+        tabs.addTab(self.loans_page(), "Loans")
+
+        self.setCentralWidget(tabs)
+        self.load_books()
+        self.load_members()
+        self.load_loans()
+
+    # ---------------- BOOKS ----------------
+
+    def books_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        title = QLabel("LIBRARY BOOK MANAGEMENT")
+        title.setStyleSheet("font-size: 22px; font-weight: bold;")
+        layout.addWidget(title)
+
+        self.book_search = QLineEdit()
+        self.book_search.setPlaceholderText("Search by title or author...")
+        self.book_search.textChanged.connect(self.load_books)
+        layout.addWidget(self.book_search)
+
+        self.book_table = QTableWidget()
+        self.book_table.setColumnCount(5)
+        self.book_table.setHorizontalHeaderLabels(
+            ["ID", "Title", "Author", "Category", "Quantity"]
+        )
+        layout.addWidget(self.book_table)
+
+        buttons = QHBoxLayout()
+
+        add = QPushButton("Add Book")
+        edit = QPushButton("Edit Book")
+        delete = QPushButton("Delete Book")
+
+        add.clicked.connect(self.add_book)
+        edit.clicked.connect(self.edit_book)
+        delete.clicked.connect(self.delete_book)
+
+        for button in (add, edit, delete):
+            buttons.addWidget(button)
+
+        layout.addLayout(buttons)
+        return page
+
+    def load_books(self):
+        search = self.book_search.text() if hasattr(self, "book_search") else ""
+
+        with connect_db() as con:
+            rows = con.execute("""
+                SELECT * FROM books
+                WHERE title LIKE ? OR author LIKE ?
+                ORDER BY id DESC
+            """, (f"%{search}%", f"%{search}%")).fetchall()
+
+        self.book_table.setRowCount(0)
+
+        for row in rows:
+            r = self.book_table.rowCount()
+            self.book_table.insertRow(r)
+            for c, value in enumerate(row):
+                self.book_table.setItem(r, c, QTableWidgetItem(str(value)))
+
+    def add_book(self):
+        title, ok = QInputDialog.getText(self, "Add Book", "Book title:")
+        if not ok or not title.strip():
+            return
+
+        author, ok = QInputDialog.getText(self, "Add Book", "Author:")
+        if not ok or not author.strip():
+            return
+
+        category, ok = QInputDialog.getText(self, "Add Book", "Category:")
+        if not ok:
+            return
+
+        quantity, ok = QInputDialog.getInt(
+            self, "Add Book", "Quantity:", 1, 1, 10000
+        )
+        if not ok:
+            return
+
+        with connect_db() as con:
+            con.execute("""
+                INSERT INTO books(title, author, category, quantity)
+                VALUES (?, ?, ?, ?)
+            """, (title.strip(), author.strip(), category.strip(), quantity))
+
+        self.load_books()
+
+    def selected_book_id(self):
+        row = self.book_table.currentRow()
+        if row < 0:
+            return None
+        return int(self.book_table.item(row, 0).text())
+
+    def edit_book(self):
+        book_id = self.selected_book_id()
+        if book_id is None:
+            QMessageBox.warning(self, "Warning", "Select a book first.")
+            return
+
+        with connect_db() as con:
+            book = con.execute(
+                "SELECT title, author, category, quantity FROM books WHERE id=?",
+                (book_id,)
+            ).fetchone()
+
+        title, ok = QInputDialog.getText(
+            self, "Edit Book", "Title:", text=book[0]
+        )
+        if not ok or not title.strip():
+            return
+
+        author, ok = QInputDialog.getText(
+            self, "Edit Book", "Author:", text=book[1]
+        )
+        if not ok or not author.strip():
+            return
+
+        category, ok = QInputDialog.getText(
+            self, "Edit Book", "Category:", text=book[2] or ""
+        )
+        if not ok:
+            return
+
+        quantity, ok = QInputDialog.getInt(
+            self, "Edit Book", "Quantity:", book[3], 0, 10000
+        )
+        if not ok:
+            return
+
+        with connect_db() as con:
+            con.execute("""
+                UPDATE books
+                SET title=?, author=?, category=?, quantity=?
+                WHERE id=?
+            """, (title.strip(), author.strip(), category.strip(),
+                  quantity, book_id))
+
+        self.load_books()
+
+    def delete_book(self):
+        book_id = self.selected_book_id()
+        if book_id is None:
+            QMessageBox.warning(self, "Warning", "Select a book first.")
+            return
+
+        with connect_db() as con:
+            active = con.execute("""
+                SELECT COUNT(*) FROM loans
+                WHERE book_id=? AND status='Borrowed'
+            """, (book_id,)).fetchone()[0]
+
+            if active:
+                QMessageBox.warning(
+                    self, "Cannot Delete",
+                    "This book has an active loan."
+                )
+                return
+
+            answer = QMessageBox.question(
+                self, "Confirm", "Delete this book?"
+            )
+
+            if answer == QMessageBox.StandardButton.Yes:
+                con.execute("DELETE FROM loans WHERE book_id=?", (book_id,))
+                con.execute("DELETE FROM books WHERE id=?", (book_id,))
+
+        self.load_books()
+        self.load_loans()
+
+    # ---------------- MEMBERS ----------------
+
+    def members_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        title = QLabel("LIBRARY MEMBERS")
+        title.setStyleSheet("font-size: 22px; font-weight: bold;")
+        layout.addWidget(title)
+
+        self.member_table = QTableWidget()
+        self.member_table.setColumnCount(3)
+        self.member_table.setHorizontalHeaderLabels(
+            ["ID", "Name", "Phone"]
+        )
+        layout.addWidget(self.member_table)
+
+        buttons = QHBoxLayout()
+
+        add = QPushButton("Add Member")
+        delete = QPushButton("Delete Member")
+
+        add.clicked.connect(self.add_member)
+        delete.clicked.connect(self.delete_member)
+
+        buttons.addWidget(add)
+        buttons.addWidget(delete)
+        layout.addLayout(buttons)
+
+        return page
+
+    def load_members(self):
+        with connect_db() as con:
+            rows = con.execute(
+                "SELECT * FROM members ORDER BY id DESC"
+            ).fetchall()
+
+        self.member_table.setRowCount(0)
+
+        for row in rows:
+            r = self.member_table.rowCount()
+            self.member_table.insertRow(r)
+            for c, value in enumerate(row):
+                self.member_table.setItem(r, c, QTableWidgetItem(str(value)))
+
+    def add_member(self):
+        name, ok = QInputDialog.getText(
+            self, "Add Member", "Member name:"
+        )
+        if not ok or not name.strip():
+            return
+
+        phone, ok = QInputDialog.getText(
+            self, "Add Member", "Phone number:"
+        )
+        if not ok:
+            return
+
+        with connect_db() as con:
+            con.execute(
+                "INSERT INTO members(name, phone) VALUES (?, ?)",
+                (name.strip(), phone.strip())
+            )
+
+        self.load_members()
+
+    def delete_member(self):
+        row = self.member_table.currentRow()
+        if row < 0:
+            QMessageBox.warning(self, "Warning", "Select a member first.")
+            return
+
+        member_id = int(self.member_table.item(row, 0).text())
+
+        with connect_db() as con:
+            active = con.execute("""
+                SELECT COUNT(*) FROM loans
+                WHERE member_id=? AND status='Borrowed'
+            """, (member_id,)).fetchone()[0]
+
+            if active:
+                QMessageBox.warning(
+                    self, "Cannot Delete",
+                    "This member has an active loan."
+                )
+                return
+
+            answer = QMessageBox.question(
+                self, "Confirm", "Delete this member?"
+            )
+
+            if answer == QMessageBox.StandardButton.Yes:
+                con.execute("DELETE FROM loans WHERE member_id=?", (member_id,))
+                con.execute("DELETE FROM members WHERE id=?", (member_id,))
+
+        self.load_members()
+        self.load_loans()
+
+    # ---------------- LOANS ----------------
+
+    def loans_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        title = QLabel("BOOK BORROWING MANAGEMENT")
+        title.setStyleSheet("font-size: 22px; font-weight: bold;")
+        layout.addWidget(title)
+
+        self.loan_table = QTableWidget()
+        self.loan_table.setColumnCount(6)
+        self.loan_table.setHorizontalHeaderLabels(
+            ["ID", "Book", "Member", "Loan Date", "Return Date", "Status"]
+        )
+        layout.addWidget(self.loan_table)
+
+        buttons = QHBoxLayout()
+
+        borrow = QPushButton("Borrow Book")
+        returned = QPushButton("Return Book")
+
+        borrow.clicked.connect(self.borrow_book)
+        returned.clicked.connect(self.return_book)
+
+        buttons.addWidget(borrow)
+        buttons.addWidget(returned)
+        layout.addLayout(buttons)
+
+        return page
+
+    def load_loans(self):
+        with connect_db() as con:
+            rows = con.execute("""
+                SELECT loans.id, books.title, members.name,
+                       loans.loan_date, loans.return_date, loans.status
+                FROM loans
+                JOIN books ON books.id=loans.book_id
+                JOIN members ON members.id=loans.member_id
+                ORDER BY loans.id DESC
+            """).fetchall()
+
+        self.loan_table.setRowCount(0)
+
+        for row in rows:
+            r = self.loan_table.rowCount()
+            self.loan_table.insertRow(r)
+            for c, value in enumerate(row):
+                self.loan_table.setItem(
+                    r, c, QTableWidgetItem(str(value or ""))
+                )
+
+    def borrow_book(self):
+        with connect_db() as con:
+            books = con.execute("""
+                SELECT id, title FROM books WHERE quantity > 0
+            """).fetchall()
+
+            members = con.execute(
+                "SELECT id, name FROM members"
+            ).fetchall()
+
+        if not books or not members:
+            QMessageBox.warning(
+                self, "Warning",
+                "Add an available book and a member first."
+            )
+            return
+
+        book_names = [f"{b[0]} - {b[1]}" for b in books]
+        member_names = [f"{m[0]} - {m[1]}" for m in members]
+
+        book_choice, ok = QInputDialog.getItem(
+            self, "Borrow Book", "Select book:", book_names, 0, False
+        )
+        if not ok:
+            return
+
+        member_choice, ok = QInputDialog.getItem(
+            self, "Borrow Book", "Select member:", member_names, 0, False
+        )
+        if not ok:
+            return
+
+        book_id = int(book_choice.split(" - ", 1)[0])
+        member_id = int(member_choice.split(" - ", 1)[0])
+
+        with connect_db() as con:
+            con.execute("""
+                INSERT INTO loans(book_id, member_id)
+                VALUES (?, ?)
+            """, (book_id, member_id))
+
+            con.execute("""
+                UPDATE books SET quantity=quantity-1 WHERE id=?
+            """, (book_id,))
+
+        self.load_books()
+        self.load_loans()
+
+    def return_book(self):
+        row = self.loan_table.currentRow()
+        if row < 0:
+            QMessageBox.warning(self, "Warning", "Select a loan first.")
+            return
+
+        loan_id = int(self.loan_table.item(row, 0).text())
+
+        with connect_db() as con:
+            loan = con.execute("""
+                SELECT book_id, status FROM loans WHERE id=?
+            """, (loan_id,)).fetchone()
+
+            if not loan or loan[1] != "Borrowed":
+                QMessageBox.information(
+                    self, "Information", "This book is already returned."
+                )
+                return
+
+            con.execute("""
+                UPDATE loans
+                SET status='Returned', return_date=CURRENT_DATE
+                WHERE id=?
+            """, (loan_id,))
+
+            con.execute("""
+                UPDATE books SET quantity=quantity+1 WHERE id=?
+            """, (loan[0],))
+
+        self.load_books()
+        self.load_loans()
+
+
+# ---------------- RUN APPLICATION ----------------
+
+if __name__ == "__main__":
+    create_database()
+
+    app = QApplication(sys.argv)
+    window = LibraryApp()
+    window.show()
+
+    sys.exit(app.exec())
+
